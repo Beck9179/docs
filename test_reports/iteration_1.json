@@ -1,0 +1,53 @@
+{
+  "summary": "First-run end-to-end test of AI Workforce MVP. Backend 15/16 pytest tests pass (incl. real LLM job processing via Aria + Stripe checkout session creation). Frontend public flows (login UI, portal hero+form+submit, protected-route redirect, jobs page, feed tab w/ Remotive items, new-job-form, memories page) all work. ONE critical bug: Dashboard.jsx crashes (caught by React error boundary) because seeded agents (Aria/Dax) lack jobs_completed and total_earned_usd fields, so a.total_earned_usd.toFixed(0) throws. Same root cause breaks the GET /api/agents contract.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "GET /api/agents",
+        "issue": "Returned agent objects are missing jobs_completed and total_earned_usd until the very first accept_job $inc happens. SEED_AGENTS dict in /app/backend/server.py (lines 103-124) doesn't include these defaults, and ensure_seed uses $setOnInsert with that dict. Pydantic Agent model has defaults but isn't used during seeding. Contract specified in review request requires those fields on every agent. Also breaks Dashboard frontend.",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "Dashboard",
+        "issue": "Component throws and is caught by React error boundary on first load for a fresh operator. Cause: Dashboard.jsx line 151 `a.total_earned_usd.toFixed(0)` — when agent doc has no total_earned_usd (true for freshly-seeded Aria/Dax that have never had a job accepted), .toFixed is called on undefined. Result: dashboard never renders stat-total-jobs / stat-in-progress / stat-revenue / stat-pending — entire control room is blank.",
+        "selector": "[data-testid=stat-total-jobs]",
+        "priority": "CRITICAL"
+      }
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Fix SEED_AGENTS in /app/backend/server.py to include jobs_completed: 0 and total_earned_usd: 0.0 for each seed entry (or run an idempotent migration that $sets defaults when missing). This single fix unblocks both the failing /api/agents contract test AND the Dashboard render crash.",
+    "Defensive: in Dashboard.jsx line 151 use `${(a.total_earned_usd ?? 0).toFixed(0)}` and similarly guard a.jobs_completed (line 147) so an undefined backend field never crashes the UI."
+  ],
+  "critical_code_review_comments": [
+    "SEED_AGENTS dict diverges from Agent Pydantic model (missing defaulted fields). Either seed from Agent(**a).model_dump() or add the fields explicitly.",
+    "Dashboard.jsx accesses optional numeric fields with .toFixed without nullish guard — fragile pattern, repeated risk on any new seed-style data.",
+    "/api/jobs/{id}/process changes status to 'processing' then back to 'queued' on failure, but does NOT clear assigned_agent_id on failure — minor state-cleanliness concern.",
+    "checkout_status endpoint is public (no auth) and accepts arbitrary session_id; acceptable for return-from-Stripe flow but worth noting.",
+    "No webhook signature secret is configured (StripeCheckout is constructed without webhook_secret in /api/webhook/stripe). Fine for emergent test mode but flag for production."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (new)"
+  ],
+  "success_rate": {
+    "backend": "94% (15/16 pytest, including real LLM + Stripe session)",
+    "frontend": "85% (login, portal flow, protected redirect, jobs+feed, memories OK; dashboard broken)"
+  },
+  "test_credentials": "Seeded via mongosh into MongoDB test_database (per /app/memory/test_credentials.md). Bearer token format: test_session_<ms-epoch>. Example seeded during this run: test_session_1780064472846 / user play.op.1780064472846@example.com",
+  "seed_data_creation": "Created 1 test operator + session row in users / user_sessions, created several manual + portal Job docs (job_* ids), client memory rows for client@testco.com and TEST_mem@example.com, and 1 payment_transactions row (status=initiated).",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "After main agent adds jobs_completed/total_earned_usd to SEED_AGENTS (or guards Dashboard.jsx), rerun: (1) pytest /app/backend/tests/backend_test.py::TestAgents::test_list_agents, (2) Playwright on /dashboard with a seeded session cookie — expect [data-testid=stat-total-jobs] to render within 5s. All other flows already pass. JobDetail (Run AI Agent button, accept w/ feedback) and Stripe end-to-end checkout were verified via API but not via UI clicks — worth a UI pass once dashboard renders.",
+  "rca of the issue": "RCA: /app/backend/server.py SEED_AGENTS list (lines 103-124) defines only the agent_id/name/role/model_provider/model_name/description/skills/rate_usd fields. ensure_seed() then upserts that exact dict with $setOnInsert. The Agent Pydantic model declares jobs_completed:int=0 and total_earned_usd:float=0.0 as defaults but those defaults are not realised because the dict is inserted directly. Consequence #1: GET /api/agents returns agent docs without those keys. Consequence #2: Dashboard.jsx line 151 calls a.total_earned_usd.toFixed(0) → TypeError → React error boundary swallows the whole Dashboard render. Reproduction: fresh DB, seed a session, visit /dashboard → blank control room + console warning 'An error occurred in the <Dashboard> component'. Mitigation: change SEED_AGENTS entries to also include `'jobs_completed': 0, 'total_earned_usd': 0.0` OR change ensure_seed to use `Agent(**a).model_dump()` so Pydantic defaults are applied. Also harden the frontend access with `(a.total_earned_usd ?? 0).toFixed(0)`."
+}
