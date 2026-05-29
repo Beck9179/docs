@@ -1,0 +1,111 @@
+{
+  "theme": "light",
+  "archetype": "4 - Swiss & High-Contrast",
+  "mood": "Authoritative, Automated, Clean, Premium",
+  "global_rules": {
+    "spacing_philosophy": "Generous spacing. Internal container padding must be p-6 or p-8. Use gap-6 for tight dashboards, gap-12 for marketing/client portals.",
+    "border_radius": "0px (rounded-none) for a sharp, technical, and brutalist authoritative feel.",
+    "shadows": "Minimal shadows. Rely on 1px crisp borders for definition. If shadow is needed for hover/floating elements, use a hard offset shadow (e.g., 4px 4px 0px #09090B) or a very diffuse large shadow (shadow-2xl) with low opacity.",
+    "hover_states": "Always specify hover text color. Active state should be a slightly darker or lighter tint of the base. Focus states must have ring-2 and ring-offset-2.",
+    "transitions": "Use specific properties (transition-colors duration-200, transition-transform duration-300). Avoid transition-all.",
+    "testing": "All interactive elements must include data-testid attribute (kebab-case, role-based)."
+  },
+  "typography": {
+    "heading_font": "Outfit",
+    "body_font": "IBM Plex Sans",
+    "hierarchy": {
+      "h1": "text-4xl sm:text-5xl lg:text-6xl font-black tracking-tighter leading-none",
+      "h2": "text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight leading-tight",
+      "h3": "text-xl sm:text-2xl font-semibold tracking-tight",
+      "h4": "text-lg font-medium tracking-tight",
+      "body": "text-base leading-relaxed tracking-normal",
+      "small": "text-sm tracking-wide text-zinc-600",
+      "overline": "text-xs font-bold uppercase tracking-[0.2em]"
+    }
+  },
+  "colors": {
+    "background": "#FFFFFF",
+    "surface": "#FAFAFA",
+    "surface_hover": "#F4F4F5",
+    "border": "#E4E4E7",
+    "text_primary": "#09090B",
+    "text_secondary": "#52525B",
+    "primary": "#0044FF",
+    "primary_hover": "#0033CC",
+    "primary_foreground": "#FFFFFF",
+    "secondary": "#0A1128",
+    "secondary_foreground": "#FFFFFF",
+    "accent": "#0044FF",
+    "accent_foreground": "#FFFFFF",
+    "destructive": "#FF3333",
+    "destructive_foreground": "#FFFFFF",
+    "success": "#00E676",
+    "warning": "#FFCC00",
+    "muted": "#F4F4F5",
+    "muted_foreground": "#71717A"
+  },
+  "layout_strategies": {
+    "dashboard_operator": {
+      "grid_mode": "Control Room Grid",
+      "description": "Dense, data-correlation focused. grid-cols-1 md:grid-cols-3 lg:grid-cols-4 with gap-4 or gap-6.",
+      "surface_style": "Grid Borders (Technical Look). Exposed skeleton, border-collapse styles or items with border-r border-b. Flat backgrounds, 1px subtle borders, no shadows by default."
+    },
+    "client_portal": {
+      "grid_mode": "Bento Grid (Tetris)",
+      "description": "Premium, asymmetrical layout. grid-cols-1 md:grid-cols-8 lg:grid-cols-12 with gap-8 to gap-12. Mix of 3 shapes (Hero, Square, Tall).",
+      "surface_style": "Neumorphism mix or Flat Solid with high contrast. Clean, white-labeled, high-touch command center feel."
+    },
+    "navigation": {
+      "style": "Crystal Glassmorphism or Solid Border. backdrop-blur-xl bg-white/70 or solid bg-white with border-b. Sticky with z-50."
+    }
+  },
+  "components": {
+    "buttons": "Square edges (rounded-none). High contrast. Primary uses bg-primary text-white. Secondary uses border-2 border-primary text-primary. Hover states must have clear contrast shifts.",
+    "cards": "Square edges. border border-zinc-200. Internal padding p-6. For dashboards, can use border-collapse grid approach.",
+    "inputs": "Square edges, border-zinc-300, focus:ring-2 focus:ring-primary focus:border-transparent.",
+    "tables": "Shadcn standard but customized to remove border radius. Clear column headers (overline style).",
+    "badges": "Square edges, small text, high contrast. e.g., bg-primary/10 text-primary."
+  },
+  "icons_and_assets": {
+    "library": "lucide-react",
+    "instructions": "Use Lucide React for clean, consistent stroke-based icons. Use 1.5px or 2px stroke width."
+  },
+  "image_urls": {
+    "login_hero_bg": {
+      "url": "https://static.prod-images.emergentagent.com/jobs/3b6427ee-6954-494a-a3f8-b91e0a38e100/images/3d4772e5ede87bb8b0744b32a7db47664dcca800fe3339b1579d97d44731f9c1.png",
+      "description": "Modern minimalist architectural space with stark white walls and blue accents, cinematic lighting. Use for login/signup backgrounds.",
+      "category": "background"
+    },
+    "ai_automation_graphic": {
+      "url": "https://static.prod-images.emergentagent.com/jobs/3b6427ee-6954-494a-a3f8-b91e0a38e100/images/94fe2d380994a367af451746d32c59964d43da4bb93343bb5f576165544a47ab.png",
+      "description": "Sleek abstract grid visualization with blue glowing node. Use for empty states, AI agent visual representations, or feature highlights.",
+      "category": "illustration"
+    },
+    "abstract_geometric": {
+      "url": "https://images.unsplash.com/photo-1601570682455-bdd0b87f0cfa?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA3MDR8MHwxfHNlYXJjaHwzfHxhYnN0cmFjdCUyMGdlb21ldHJpYyUyMHdoaXRlJTIwYW5kJTIwYmx1ZSUyMGFyY2hpdGVjdHVyYWwlMjBiYWNrZ3JvdW5kfGVufDB8fHx8MTc4MDA2MzYzMXww&ixlib=rb-4.1.0&q=85",
+      "description": "White concrete building under blue sky. Use for client portal hero headers or premium marketing sections.",
+      "category": "hero"
+    },
+    "avatar_operator": {
+      "url": "https://images.unsplash.com/photo-1613980790147-f4f449df0dd9?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1ODR8MHwxfHNlYXJjaHwzfHxwcm9mZXNzaW9uYWwlMjByZW1vdGUlMjB3b3JrZXIlMjBwb3J0cmFpdHxlbnwwfHx8fDE3ODAwNjM2MzF8MA&ixlib=rb-4.1.0&q=85",
+      "description": "Professional remote worker portrait. Use for operator dashboard profile or client avatar.",
+      "category": "avatar"
+    },
+    "avatar_client": {
+      "url": "https://images.unsplash.com/photo-1615885596624-83fc55f98934?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1ODR8MHwxfHNlYXJjaHw0fHxwcm9mZXNzaW9uYWwlMjByZW1vdGUlMjB3b3JrZXIlMjBwb3J0cmFpdHxlbnwwfHx8fDE3ODAwNjM2MzF8MA&ixlib=rb-4.1.0&q=85",
+      "description": "Professional remote worker portrait (woman in white). Use for client avatar in messages/jobs.",
+      "category": "avatar"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Install fonts: Outfit and IBM Plex Sans from fontsource or use Google Fonts link in index.html.",
+    "Customize tailwind.config.js to include the defined color palette and font families.",
+    "Ensure all Shadcn components (Cards, Buttons, Inputs, Dialogs) have their border-radius set to rounded-none to match the Swiss Brutalist/High-Contrast theme.",
+    "For the Operator Dashboard, use a dense grid layout (Control Room Grid). Optimize for high information density.",
+    "For the Client Portal, use generous spacing (Bento Grid / Tetris Grid) to create a premium, unhurried feel.",
+    "Never use generic purple gradients or Inter/Roboto fonts.",
+    "Always use the provided image URLs. Never use placeholders.",
+    "Ensure the application handles state gracefully, showing loaders and clear error boundaries.",
+    "Integrate Remotive API as requested for the job inbox, alongside manual and portal jobs."
+  ]
+}
