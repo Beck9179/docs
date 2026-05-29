@@ -110,6 +110,8 @@ SEED_AGENTS = [
         "description": "Senior copywriter. Crafts blog posts, marketing copy, scripts, and long-form articles with strong narrative voice.",
         "skills": ["blog writing", "copywriting", "email", "scripts", "SEO"],
         "rate_usd": 75.0,
+        "jobs_completed": 0,
+        "total_earned_usd": 0.0,
     },
     {
         "agent_id": "agent_data_01",
@@ -120,6 +122,8 @@ SEED_AGENTS = [
         "description": "Data wrangler. Cleans CSVs, normalises records, extracts structured info, builds summaries from raw text.",
         "skills": ["CSV cleaning", "data extraction", "summarisation", "tagging", "deduplication"],
         "rate_usd": 40.0,
+        "jobs_completed": 0,
+        "total_earned_usd": 0.0,
     },
 ]
 
@@ -127,6 +131,11 @@ SEED_AGENTS = [
 async def ensure_seed():
     for a in SEED_AGENTS:
         await db.agents.update_one({"agent_id": a["agent_id"]}, {"$setOnInsert": a}, upsert=True)
+        # Backfill defaults for existing rows missing the counters
+        await db.agents.update_one(
+            {"agent_id": a["agent_id"], "jobs_completed": {"$exists": False}},
+            {"$set": {"jobs_completed": 0, "total_earned_usd": 0.0}},
+        )
 
 
 @app.on_event("startup")

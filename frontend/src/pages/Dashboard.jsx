@@ -144,11 +144,11 @@ export default function Dashboard() {
                 <div className="grid grid-cols-2 gap-4 pt-4 border-t border-line">
                   <div>
                     <div className="text-[10px] uppercase tracking-[0.2em] text-ink2">Jobs done</div>
-                    <div className="font-display font-bold text-xl">{a.jobs_completed}</div>
+                    <div className="font-display font-bold text-xl">{a.jobs_completed ?? 0}</div>
                   </div>
                   <div>
                     <div className="text-[10px] uppercase tracking-[0.2em] text-ink2">Earned</div>
-                    <div className="font-display font-bold text-xl">${a.total_earned_usd.toFixed(0)}</div>
+                    <div className="font-display font-bold text-xl">${(a.total_earned_usd ?? 0).toFixed(0)}</div>
                   </div>
                 </div>
               </Link>

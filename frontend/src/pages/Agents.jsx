@@ -75,7 +75,7 @@ export default function Agents() {
                 <div>
                   <div className="text-[10px] uppercase tracking-[0.25em] text-ink2">Revenue earned</div>
                   <div className="font-display font-black text-4xl tracking-tighter mt-1 text-signal">
-                    ${a.total_earned_usd.toFixed(0)}
+                    ${(a.total_earned_usd ?? 0).toFixed(0)}
                   </div>
                 </div>
                 <div>
