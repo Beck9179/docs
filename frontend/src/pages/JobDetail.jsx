@@ -3,7 +3,7 @@ import { useParams, Link } from "react-router-dom";
 import AppLayout from "@/components/AppLayout";
 import api from "@/lib/api";
 import { toast } from "sonner";
-import { ArrowLeft, Bot, Play, Check, DollarSign, Brain, Loader2 } from "lucide-react";
+import { ArrowLeft, Bot, Play, Check, DollarSign, Brain, Loader2, Sparkles } from "lucide-react";
 
 export default function JobDetail() {
   const { jobId } = useParams();
@@ -31,12 +31,9 @@ export default function JobDetail() {
       setLoading(false);
     }
   };
+  useEffect(() => { load(); }, [jobId]); // eslint-disable-line react-hooks/exhaustive-deps, react-hooks/set-state-in-effect
 
-  useEffect(() => {
-    load();
-  }, [jobId]);
-
-  const runAgent = async () => {
+  const runAgent = async () => { // eslint-disable-line react-hooks/set-state-in-effect
     setProcessing(true);
     toast.info("AI agent is working…");
     try {
@@ -149,7 +146,7 @@ export default function JobDetail() {
         {/* Brief */}
         <section className="lg:col-span-2 p-8 border-r border-b border-line">
           <div className="text-[10px] uppercase tracking-[0.25em] text-ink2 mb-2">/ Client brief</div>
-          <h3 className="font-display font-bold text-xl tracking-tight mb-4">What's being delivered</h3>
+          <h3 className="font-display font-bold text-xl tracking-tight mb-4">What&apos;s being delivered</h3>
           <pre className="whitespace-pre-wrap text-sm leading-relaxed font-sans text-ink">
             {job.brief}
           </pre>
@@ -220,6 +217,55 @@ export default function JobDetail() {
           )}
         </section>
 
+        {/* Memories used in this run */}
+        {Array.isArray(job.memories_used) && job.memories_used.length > 0 && (
+          <section
+            className="lg:col-span-3 p-8 border-r border-b border-line"
+            data-testid="memories-used-panel"
+          >
+            <div className="flex items-center gap-2 mb-2">
+              <Sparkles size={14} className="text-electric" />
+              <div className="text-[10px] uppercase tracking-[0.25em] text-electric">
+                / Memory recall · top {job.memories_used.length} pulled into this run
+              </div>
+            </div>
+            <h3 className="font-display font-bold text-xl tracking-tight mb-4">
+              Why the AI wrote it this way
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-0 border-l border-t border-line">
+              {job.memories_used.map((m) => (
+                <div
+                  key={m.memory_id}
+                  data-testid={`memory-used-${m.memory_id}`}
+                  className="p-5 border-r border-b border-line bg-white"
+                >
+                  <div className="flex items-baseline justify-between mb-2">
+                    <div
+                      className={`font-mono text-2xl font-bold ${
+                        m.score > 0.4 ? "text-electric" : m.score > 0.2 ? "text-ink" : "text-ink2"
+                      }`}
+                    >
+                      {(m.score ?? 0).toFixed(2)}
+                    </div>
+                    <div className="text-[10px] uppercase tracking-[0.2em] text-ink2">cosine</div>
+                  </div>
+                  <p className="text-sm leading-relaxed">{m.note}</p>
+                  <div className="flex flex-wrap gap-1 mt-3">
+                    {(m.tags || []).map((t) => (
+                      <span
+                        key={t}
+                        className="text-[10px] px-2 py-0.5 bg-surface2 text-ink2 uppercase tracking-wider"
+                      >
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
         {/* Accept + Memory */}
         {job.status === "drafted" && (
           <section className="lg:col-span-3 p-8 border-r border-b border-line bg-surface">
@@ -228,7 +274,7 @@ export default function JobDetail() {
               <Brain size={18} /> Accept this delivery & teach the agent
             </h3>
             <p className="text-sm text-ink2 mb-4">
-              Add a note about what worked (or didn't). The agent stores this in client memory
+              Add a note about what worked (or didn&apos;t). The agent stores this in client memory
               and uses it on future jobs for {job.client_name || "this client"}.
             </p>
             <textarea

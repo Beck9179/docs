@@ -483,8 +483,20 @@ async def _atlas_vector_search(
             {"$project": {"_id": 0, "embedding": 0}},
         ]
         results = await db.client_memories.aggregate(pipeline).to_list(top_k)
+        # Re-project to plain dicts (defensive — _id and embedding already excluded)
+        out = [
+            {
+                "memory_id": r.get("memory_id"),
+                "client_email": r.get("client_email"),
+                "note": r.get("note"),
+                "tags": r.get("tags", []),
+                "created_at": r.get("created_at"),
+                "_score": float(r.get("_score") or 0.0),
+            }
+            for r in results
+        ]
         _atlas_vector_available = True
-        return results
+        return out
     except Exception as e:
         log.info(f"$vectorSearch not available ({type(e).__name__}); using in-Python cosine")
         _atlas_vector_available = False
@@ -595,7 +607,8 @@ async def auto_extract_memories(job: Dict[str, Any], draft: str) -> List[Dict[st
         log.warning(f"auto-extract LLM failed: {e}")
         return []
     # robust json extract
-    import re, json as _json
+    import re
+    import json as _json
     txt = raw.strip()
     m = re.search(r"\{[\s\S]*\}", txt)
     if not m:
