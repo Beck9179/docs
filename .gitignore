@@ -13,10 +13,8 @@ node_modules/
 yarn-error.log
 npm-debug.log
 
-# Env example only — actual .env files must be committed for Kubernetes deploy
-# (they contain non-secret config that gets auto-updated during deployment)
-!.env
-!.env.*
+# Note: .env files are intentionally tracked so Kubernetes deploy can read them.
+# They contain non-secret config auto-updated during deployment.
 
 # Test artifacts & memory
 /app/memory/test_credentials.md
