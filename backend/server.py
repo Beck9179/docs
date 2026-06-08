@@ -189,6 +189,13 @@ async def ensure_seed():
             {"agent_id": a["agent_id"], "jobs_completed": {"$exists": False}},
             {"$set": {"jobs_completed": 0, "total_earned_usd": 0.0}},
         )
+    # Indexes (idempotent)
+    await db.jobs.create_index("owner_user_id")
+    await db.jobs.create_index("source")
+    await db.jobs.create_index("created_at")
+    await db.client_memories.create_index("client_email")
+    await db.client_memories.create_index("created_at")
+    await db.user_sessions.create_index("session_token", unique=True)
 
 
 @app.on_event("startup")
@@ -385,8 +392,21 @@ async def create_job(payload: JobCreate, user: User = Depends(get_current_user))
 async def list_jobs(user: User = Depends(get_current_user)):
     jobs = await db.jobs.find(
         {"$or": [{"owner_user_id": user.user_id}, {"source": "portal"}]},
-        {"_id": 0},
-    ).sort("created_at", -1).to_list(200)
+        {
+            "_id": 0,
+            "job_id": 1,
+            "title": 1,
+            "brief": 1,
+            "status": 1,
+            "source": 1,
+            "client_name": 1,
+            "client_email": 1,
+            "budget_usd": 1,
+            "assigned_agent_id": 1,
+            "payment_status": 1,
+            "created_at": 1,
+        },
+    ).sort("created_at", -1).limit(200).to_list(200)
     return jobs
 
 
@@ -538,10 +558,10 @@ async def fetch_client_memories(
     if atlas_hits is not None:
         return atlas_hits
 
-    # Fallback: pull all and cosine-rank in memory
+    # Fallback: pull all and cosine-rank in memory (capped for memory safety)
     docs = await db.client_memories.find(
         {"client_email": client_email}, {"_id": 0}
-    ).to_list(2000)
+    ).limit(500).to_list(500)
     if not docs:
         return []
     scored = []
@@ -830,10 +850,11 @@ async def search_memories(
     user: User = Depends(get_current_user),
 ):
     """Semantic search across memories (cosine similarity over text-embedding-3-small)."""
+    # Cap candidate pool to 500 to keep memory usage bounded
     docs = await db.client_memories.find(
         {"client_email": client_email} if client_email else {},
         {"_id": 0},
-    ).to_list(2000)
+    ).limit(500).to_list(500)
     if not docs:
         return []
     try:
@@ -902,18 +923,60 @@ async def backfill_embeddings(user: User = Depends(get_current_user)):
 # =====================================================================
 @api.get("/stats/overview")
 async def stats_overview(user: User = Depends(get_current_user)):
-    jobs = await db.jobs.find(
-        {"$or": [{"owner_user_id": user.user_id}, {"source": "portal"}]},
-        {"_id": 0},
-    ).to_list(1000)
-    revenue = sum(float(j.get("budget_usd", 0)) for j in jobs if j.get("payment_status") == "paid")
-    pending = sum(float(j.get("budget_usd", 0)) for j in jobs if j.get("status") == "accepted" and j.get("payment_status") != "paid")
+    # Aggregate counts and sums on the DB side (production-friendly)
+    base_match = {"$or": [{"owner_user_id": user.user_id}, {"source": "portal"}]}
+    pipeline = [
+        {"$match": base_match},
+        {
+            "$group": {
+                "_id": None,
+                "total_jobs": {"$sum": 1},
+                "in_progress": {
+                    "$sum": {
+                        "$cond": [
+                            {"$in": ["$status", ["queued", "processing", "drafted"]]},
+                            1,
+                            0,
+                        ]
+                    }
+                },
+                "accepted": {
+                    "$sum": {"$cond": [{"$eq": ["$status", "accepted"]}, 1, 0]}
+                },
+                "revenue_usd": {
+                    "$sum": {
+                        "$cond": [
+                            {"$eq": ["$payment_status", "paid"]},
+                            {"$ifNull": ["$budget_usd", 0]},
+                            0,
+                        ]
+                    }
+                },
+                "pending_usd": {
+                    "$sum": {
+                        "$cond": [
+                            {
+                                "$and": [
+                                    {"$eq": ["$status", "accepted"]},
+                                    {"$ne": ["$payment_status", "paid"]},
+                                ]
+                            },
+                            {"$ifNull": ["$budget_usd", 0]},
+                            0,
+                        ]
+                    }
+                },
+            }
+        },
+    ]
+    agg = await db.jobs.aggregate(pipeline).to_list(1)
+    row = agg[0] if agg else {}
     return {
-        "total_jobs": len(jobs),
-        "in_progress": sum(1 for j in jobs if j.get("status") in ("queued", "processing", "drafted")),
-        "accepted": sum(1 for j in jobs if j.get("status") == "accepted"),
-        "revenue_usd": round(revenue, 2),
-        "pending_usd": round(pending, 2),
+        "total_jobs": int(row.get("total_jobs", 0)),
+        "in_progress": int(row.get("in_progress", 0)),
+        "accepted": int(row.get("accepted", 0)),
+        "revenue_usd": round(float(row.get("revenue_usd", 0)), 2),
+        "pending_usd": round(float(row.get("pending_usd", 0)), 2),
         "memory_count": await db.client_memories.count_documents({}),
     }
 
