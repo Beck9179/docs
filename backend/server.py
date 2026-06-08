@@ -24,6 +24,50 @@ from emergentintegrations.payments.stripe.checkout import (
     CheckoutSessionRequest,
 )
 
+# ---------- Embeddings (vector memory) ----------
+EMBED_PROXY = "https://integrations.emergentagent.com/llm/openai/v1/embeddings"
+EMBED_MODEL = "text-embedding-3-small"  # 1536 dims, cheap & strong
+EMBED_DIM = 1536
+
+
+async def embed_texts(texts: List[str]) -> List[List[float]]:
+    """Generate embeddings via Emergent proxy. Batches up to 100 inputs."""
+    if not texts:
+        return []
+    async with httpx.AsyncClient(timeout=30) as hc:
+        r = await hc.post(
+            EMBED_PROXY,
+            headers={
+                "Authorization": f"Bearer {os.environ['EMERGENT_LLM_KEY']}",
+                "Content-Type": "application/json",
+            },
+            json={"model": EMBED_MODEL, "input": texts},
+        )
+    r.raise_for_status()
+    data = r.json()
+    # OpenAI returns data sorted by `index`; safe to map directly.
+    return [item["embedding"] for item in data["data"]]
+
+
+async def embed_one(text: str) -> List[float]:
+    vecs = await embed_texts([text])
+    return vecs[0]
+
+
+def cosine(a: List[float], b: List[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = 0.0
+    na = 0.0
+    nb = 0.0
+    for x, y in zip(a, b):
+        dot += x * y
+        na += x * x
+        nb += y * y
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / ((na ** 0.5) * (nb ** 0.5))
+
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
@@ -71,6 +115,13 @@ class Agent(BaseModel):
     total_earned_usd: float = 0.0
 
 
+class MemoryRef(BaseModel):
+    memory_id: str
+    note: str
+    score: float
+    tags: List[str] = Field(default_factory=list)
+
+
 class Job(BaseModel):
     job_id: str
     owner_user_id: Optional[str] = None  # operator owner (None for portal jobs)
@@ -84,6 +135,7 @@ class Job(BaseModel):
     status: str = "queued"               # queued | processing | drafted | accepted | paid
     assigned_agent_id: Optional[str] = None
     draft_output: Optional[str] = None
+    memories_used: List[MemoryRef] = Field(default_factory=list)
     payment_status: str = "unpaid"       # unpaid | paid
     created_at: str = Field(default_factory=utcnow_iso)
     updated_at: str = Field(default_factory=utcnow_iso)
@@ -94,6 +146,7 @@ class ClientMemory(BaseModel):
     client_email: str
     note: str
     tags: List[str] = Field(default_factory=list)
+    embedding: Optional[List[float]] = None
     created_at: str = Field(default_factory=utcnow_iso)
 
 
@@ -141,6 +194,7 @@ async def ensure_seed():
 @app.on_event("startup")
 async def on_start():
     await ensure_seed()
+    await _try_create_atlas_vector_index()
     log.info("AI Workforce backend ready")
 
 
@@ -345,14 +399,146 @@ async def get_job(job_id: str, user: User = Depends(get_current_user)):
 
 
 # =====================================================================
-# AI EXECUTION + MEMORY
+# AI EXECUTION + MEMORY (vector embeddings + cosine search)
 # =====================================================================
-async def fetch_client_memories(client_email: Optional[str]) -> List[Dict[str, Any]]:
+# Atlas $vectorSearch — used automatically when the deployment supports it.
+# On non-Atlas (local) MongoDB this falls back to in-Python cosine ranking.
+ATLAS_VECTOR_INDEX = "client_memories_vector_idx"
+_atlas_vector_available: Optional[bool] = None  # tri-state cache: None=unknown, False/True=tested
+
+
+async def _try_create_atlas_vector_index() -> bool:
+    """Best-effort: create an Atlas Search vector index. No-op on local Mongo."""
+    try:
+        await db.command({
+            "createSearchIndexes": "client_memories",
+            "indexes": [{
+                "name": ATLAS_VECTOR_INDEX,
+                "type": "vectorSearch",
+                "definition": {
+                    "fields": [
+                        {
+                            "type": "vector",
+                            "path": "embedding",
+                            "numDimensions": EMBED_DIM,
+                            "similarity": "cosine",
+                        },
+                        {"type": "filter", "path": "client_email"},
+                    ]
+                },
+            }],
+        })
+        log.info("Atlas vector index created/ensured")
+        return True
+    except Exception as e:
+        log.info(f"Atlas vector index unavailable (local Mongo or older Atlas): {type(e).__name__}")
+        return False
+
+
+async def _atlas_vector_search(
+    client_email: str, q_vec: List[float], top_k: int
+) -> Optional[List[Dict[str, Any]]]:
+    """Try Atlas $vectorSearch. Returns None if not supported so caller can fall back."""
+    global _atlas_vector_available
+    if _atlas_vector_available is False:
+        return None
+    try:
+        pipeline = [
+            {
+                "$vectorSearch": {
+                    "index": ATLAS_VECTOR_INDEX,
+                    "path": "embedding",
+                    "queryVector": q_vec,
+                    "numCandidates": max(50, top_k * 10),
+                    "limit": top_k,
+                    "filter": {"client_email": client_email},
+                }
+            },
+            {
+                "$project": {
+                    "_id": 0,
+                    "embedding": 0,
+                    "score": {"$meta": "vectorSearchScore"},
+                    "memory_id": 1,
+                    "client_email": 1,
+                    "note": 1,
+                    "tags": 1,
+                    "created_at": 1,
+                }
+            },
+        ]
+        # Re-project because $project above is malformed (can't mix include + exclude besides _id).
+        pipeline = [
+            {
+                "$vectorSearch": {
+                    "index": ATLAS_VECTOR_INDEX,
+                    "path": "embedding",
+                    "queryVector": q_vec,
+                    "numCandidates": max(50, top_k * 10),
+                    "limit": top_k,
+                    "filter": {"client_email": client_email},
+                }
+            },
+            {"$set": {"_score": {"$meta": "vectorSearchScore"}}},
+            {"$project": {"_id": 0, "embedding": 0}},
+        ]
+        results = await db.client_memories.aggregate(pipeline).to_list(top_k)
+        _atlas_vector_available = True
+        return results
+    except Exception as e:
+        log.info(f"$vectorSearch not available ({type(e).__name__}); using in-Python cosine")
+        _atlas_vector_available = False
+        return None
+
+
+async def fetch_client_memories(
+    client_email: Optional[str],
+    query_text: Optional[str] = None,
+    top_k: int = 6,
+) -> List[Dict[str, Any]]:
+    """
+    Semantic recall of client memories.
+    1. If Atlas $vectorSearch is available, use it.
+    2. Otherwise compute cosine in Python over the full doc set.
+    3. If no query_text or embedding fails, fall back to recency.
+    Each returned doc carries a `_score` field (0..1 cosine).
+    """
     if not client_email:
         return []
-    return await db.client_memories.find(
+
+    if not query_text:
+        docs = await db.client_memories.find(
+            {"client_email": client_email}, {"_id": 0, "embedding": 0}
+        ).sort("created_at", -1).to_list(top_k)
+        return [{**d, "_score": 0.0} for d in docs]
+
+    try:
+        q_vec = await embed_one(query_text)
+    except Exception as e:
+        log.warning(f"embed query failed, falling back to recency: {e}")
+        docs = await db.client_memories.find(
+            {"client_email": client_email}, {"_id": 0, "embedding": 0}
+        ).sort("created_at", -1).to_list(top_k)
+        return [{**d, "_score": 0.0} for d in docs]
+
+    # Try Atlas first
+    atlas_hits = await _atlas_vector_search(client_email, q_vec, top_k)
+    if atlas_hits is not None:
+        return atlas_hits
+
+    # Fallback: pull all and cosine-rank in memory
+    docs = await db.client_memories.find(
         {"client_email": client_email}, {"_id": 0}
-    ).sort("created_at", -1).to_list(20)
+    ).to_list(2000)
+    if not docs:
+        return []
+    scored = []
+    for d in docs:
+        emb = d.pop("embedding", None)
+        d["_score"] = cosine(q_vec, emb) if emb else 0.0
+        scored.append(d)
+    scored.sort(key=lambda x: x["_score"], reverse=True)
+    return scored[:top_k]
 
 
 def build_system_prompt(agent: Dict[str, Any], memories: List[Dict[str, Any]]) -> str:
@@ -363,16 +549,109 @@ def build_system_prompt(agent: Dict[str, Any], memories: List[Dict[str, Any]]) -
         "Be specific, actionable, and structured. Do not apologise or hedge."
     )
     if memories:
-        prefs = "\n".join(f"- {m['note']}" for m in memories[:10])
+        lines = []
+        for m in memories[:10]:
+            score = m.get("_score")
+            tag = f" (relevance {score:.2f})" if score is not None else ""
+            lines.append(f"- {m['note']}{tag}")
         base += (
-            "\n\n=== CLIENT MEMORY (recall what you've learned about this client) ===\n"
-            f"{prefs}\n\nApply these preferences carefully when producing the deliverable."
+            "\n\n=== CLIENT MEMORY — ranked by semantic relevance ===\n"
+            + "\n".join(lines)
+            + "\n\nApply these preferences carefully when producing the deliverable."
         )
     return base
 
 
-async def run_agent(agent: Dict[str, Any], job: Dict[str, Any]) -> str:
-    memories = await fetch_client_memories(job.get("client_email"))
+# ---------------------------------------------------------------------
+# Auto-extract memories from the AI's final draft
+# ---------------------------------------------------------------------
+EXTRACT_PROMPT = (
+    "You are an analyst observing an AI freelancer complete a client job. "
+    "Identify 0 to 3 STABLE client preferences worth remembering for future jobs. "
+    "Only extract preferences that are clearly evidenced by the brief or delivered output. "
+    "Be specific and durable (style, format, tone, terminology, channel, deadlines). "
+    'Reply in STRICT JSON: {"memories": [{"note": "...", "tags": ["tone"|"format"|"channel"|"other"]}]} '
+    "Return an empty array if nothing is worth remembering."
+)
+
+
+async def auto_extract_memories(job: Dict[str, Any], draft: str) -> List[Dict[str, Any]]:
+    """Mine 0-3 durable preferences from the brief + delivered draft."""
+    if not job.get("client_email") or not draft:
+        return []
+    chat = LlmChat(
+        api_key=EMERGENT_LLM_KEY,
+        session_id=f"extract_{job['job_id']}",
+        system_message=EXTRACT_PROMPT,
+    ).with_model("gemini", "gemini-3-flash-preview")
+    msg = UserMessage(text=(
+        f"BRIEF:\n{job.get('brief', '')}\n\n"
+        f"DELIVERED DRAFT:\n{draft[:4000]}\n\n"
+        "Extract 0–3 client preferences as JSON."
+    ))
+    try:
+        raw = await chat.send_message(msg)
+    except Exception as e:
+        log.warning(f"auto-extract LLM failed: {e}")
+        return []
+    # robust json extract
+    import re, json as _json
+    txt = raw.strip()
+    m = re.search(r"\{[\s\S]*\}", txt)
+    if not m:
+        return []
+    try:
+        data = _json.loads(m.group(0))
+    except Exception:
+        return []
+    out = []
+    for item in (data.get("memories") or [])[:3]:
+        note = (item.get("note") or "").strip()
+        if len(note) < 8 or len(note) > 400:
+            continue
+        tags = item.get("tags") or []
+        if not isinstance(tags, list):
+            tags = []
+        tags = [str(t)[:24] for t in tags[:4]] + ["auto"]
+        out.append({"note": note, "tags": tags})
+    return out
+
+
+async def store_auto_memories(
+    client_email: str, extracted: List[Dict[str, Any]]
+) -> List[str]:
+    """Embed + persist auto-extracted memories. Returns inserted memory_ids."""
+    if not extracted:
+        return []
+    notes = [e["note"] for e in extracted]
+    try:
+        vecs = await embed_texts(notes)
+    except Exception as e:
+        log.warning(f"embedding auto-memories failed: {e}")
+        vecs = [None] * len(notes)
+    ids = []
+    for e, v in zip(extracted, vecs):
+        mid = f"mem_{uuid.uuid4().hex[:10]}"
+        await db.client_memories.insert_one({
+            "memory_id": mid,
+            "client_email": client_email,
+            "note": e["note"],
+            "tags": e["tags"],
+            "embedding": v,
+            "created_at": utcnow_iso(),
+        })
+        ids.append(mid)
+    return ids
+
+
+async def run_agent(
+    agent: Dict[str, Any], job: Dict[str, Any]
+) -> tuple[str, List[Dict[str, Any]]]:
+    """Run the AI and return (output, memories_used) where memories_used is a list of refs."""
+    query = f"{job.get('title', '')}\n{job.get('brief', '')}"
+    memories = await fetch_client_memories(
+        job.get("client_email"), query_text=query, top_k=6
+    )
     system = build_system_prompt(agent, memories)
     chat = LlmChat(
         api_key=EMERGENT_LLM_KEY,
@@ -386,7 +665,18 @@ async def run_agent(agent: Dict[str, Any], job: Dict[str, Any]) -> str:
         f"BUDGET: ${job.get('budget_usd', 0):.2f}\n\n"
         "Produce the final deliverable now. Use clear sections and headings where appropriate."
     ))
-    return await chat.send_message(user_msg)
+    output = await chat.send_message(user_msg)
+    refs = [
+        {
+            "memory_id": m["memory_id"],
+            "note": m["note"],
+            "score": round(float(m.get("_score") or 0.0), 4),
+            "tags": m.get("tags", []),
+        }
+        for m in memories
+        if (m.get("_score") or 0.0) > 0.0
+    ]
+    return output, refs
 
 
 @api.post("/jobs/{job_id}/process")
@@ -407,7 +697,7 @@ async def process_job(job_id: str, user: User = Depends(get_current_user)):
     )
 
     try:
-        output = await run_agent(agent, job)
+        output, memories_used = await run_agent(agent, job)
     except Exception as e:
         log.exception("agent failed")
         await db.jobs.update_one(
@@ -418,10 +708,33 @@ async def process_job(job_id: str, user: User = Depends(get_current_user)):
 
     await db.jobs.update_one(
         {"job_id": job_id},
-        {"$set": {"status": "drafted", "draft_output": output, "updated_at": utcnow_iso()}},
+        {"$set": {
+            "status": "drafted",
+            "draft_output": output,
+            "memories_used": memories_used,
+            "updated_at": utcnow_iso(),
+        }},
     )
+
+    # Fire-and-forget auto-extraction (don't block the response)
+    asyncio.create_task(_post_run_extract(job_id))
+
     updated = await db.jobs.find_one({"job_id": job_id}, {"_id": 0})
     return updated
+
+
+async def _post_run_extract(job_id: str):
+    """Background task: mine 0-3 durable memories from the just-drafted job."""
+    try:
+        j = await db.jobs.find_one({"job_id": job_id}, {"_id": 0})
+        if not j or not j.get("client_email") or not j.get("draft_output"):
+            return
+        extracted = await auto_extract_memories(j, j["draft_output"])
+        if extracted:
+            ids = await store_auto_memories(j["client_email"], extracted)
+            log.info(f"auto-extracted {len(ids)} memories for job {job_id} / {j['client_email']}")
+    except Exception as e:
+        log.warning(f"auto-extract background task failed: {e}")
 
 
 class AcceptBody(BaseModel):
@@ -448,11 +761,17 @@ async def accept_job(job_id: str, body: AcceptBody, user: User = Depends(get_cur
 
     # Save learning memory if feedback supplied
     if body.feedback and job.get("client_email"):
+        try:
+            emb = await embed_one(body.feedback)
+        except Exception as e:
+            log.warning(f"embedding feedback failed, storing without vector: {e}")
+            emb = None
         mem = ClientMemory(
             memory_id=f"mem_{uuid.uuid4().hex[:10]}",
             client_email=job["client_email"],
             note=body.feedback,
             tags=[job.get("source", "manual")],
+            embedding=emb,
         )
         await db.client_memories.insert_one(mem.model_dump())
 
@@ -467,25 +786,102 @@ class MemoryCreate(BaseModel):
 
 @api.post("/memories")
 async def create_memory(payload: MemoryCreate, user: User = Depends(get_current_user)):
+    try:
+        emb = await embed_one(payload.note)
+    except Exception as e:
+        log.warning(f"embed memory failed: {e}")
+        emb = None
     mem = ClientMemory(
         memory_id=f"mem_{uuid.uuid4().hex[:10]}",
+        embedding=emb,
         **payload.model_dump(),
     )
     await db.client_memories.insert_one(mem.model_dump())
-    return mem.model_dump()
+    return mem.model_dump(exclude={"embedding"})
 
 
 @api.get("/memories")
 async def list_memories(client_email: Optional[str] = None, user: User = Depends(get_current_user)):
     q = {"client_email": client_email} if client_email else {}
-    items = await db.client_memories.find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
+    items = await db.client_memories.find(
+        q, {"_id": 0, "embedding": 0}  # never ship vectors to UI
+    ).sort("created_at", -1).to_list(500)
     return items
+
+
+@api.get("/memories/search")
+async def search_memories(
+    q: str,
+    client_email: Optional[str] = None,
+    top_k: int = 6,
+    user: User = Depends(get_current_user),
+):
+    """Semantic search across memories (cosine similarity over text-embedding-3-small)."""
+    docs = await db.client_memories.find(
+        {"client_email": client_email} if client_email else {},
+        {"_id": 0},
+    ).to_list(2000)
+    if not docs:
+        return []
+    try:
+        qv = await embed_one(q)
+    except Exception as e:
+        raise HTTPException(500, f"embedding failed: {e}")
+    scored = []
+    for d in docs:
+        emb = d.pop("embedding", None)
+        d["score"] = round(cosine(qv, emb), 4) if emb else 0.0
+        scored.append(d)
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    return scored[:top_k]
 
 
 @api.delete("/memories/{memory_id}")
 async def delete_memory(memory_id: str, user: User = Depends(get_current_user)):
     await db.client_memories.delete_one({"memory_id": memory_id})
     return {"ok": True}
+
+
+class BackfillResp(BaseModel):
+    embedded: int
+    skipped: int
+
+
+@api.post("/memories/backfill-embeddings", response_model=BackfillResp)
+async def backfill_embeddings(user: User = Depends(get_current_user)):
+    """One-shot: embed any memories that don't yet have a vector."""
+    docs = await db.client_memories.find(
+        {"embedding": {"$in": [None, [], False]}}, {"_id": 0}
+    ).to_list(500)
+    # Also include those missing the field
+    missing = await db.client_memories.find(
+        {"embedding": {"$exists": False}}, {"_id": 0}
+    ).to_list(500)
+    seen = {d["memory_id"] for d in docs}
+    docs += [m for m in missing if m["memory_id"] not in seen]
+
+    if not docs:
+        return BackfillResp(embedded=0, skipped=0)
+
+    texts = [d["note"] for d in docs]
+    # batch in chunks of 50
+    embedded = 0
+    skipped = 0
+    for i in range(0, len(texts), 50):
+        batch_docs = docs[i : i + 50]
+        batch_texts = texts[i : i + 50]
+        try:
+            vecs = await embed_texts(batch_texts)
+        except Exception as e:
+            log.warning(f"backfill batch {i} failed: {e}")
+            skipped += len(batch_docs)
+            continue
+        for d, v in zip(batch_docs, vecs):
+            await db.client_memories.update_one(
+                {"memory_id": d["memory_id"]}, {"$set": {"embedding": v}}
+            )
+            embedded += 1
+    return BackfillResp(embedded=embedded, skipped=skipped)
 
 
 # =====================================================================
